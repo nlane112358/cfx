@@ -84,8 +84,8 @@ func parseSampleTestBlock(sampleTestNode *html.Node) []SampleCase {
 	}
 
 	for i := 0; i < limit; i++ {
-		inText := "\n" + strings.TrimSpace(inputs[i])
-		outText := "\n" + strings.TrimSpace(outputs[i])
+		inText := strings.TrimSpace(inputs[i]) + "\n"
+		outText := strings.TrimSpace(outputs[i]) + "\n"
 		cases = append(cases, SampleCase{
 			Input:  inText,
 			Output: outText,
@@ -96,22 +96,6 @@ func parseSampleTestBlock(sampleTestNode *html.Node) []SampleCase {
 }
 
 func extractPreText(n *html.Node) string {
-	var textBuilder strings.Builder
-
-	var extract func(*html.Node)
-	extract = func(node *html.Node) {
-		if node.Type == html.ElementNode && node.Data == "br" {
-			textBuilder.WriteString("\n")
-			return
-		}
-		if node.Type == html.TextNode {
-			textBuilder.WriteString(node.Data)
-		}
-		for c := node.FirstChild; c != nil; c = c.NextSibling {
-			extract(c)
-		}
-	}
-
 	var findPreTag func(*html.Node) *html.Node
 	findPreTag = func(node *html.Node) *html.Node {
 		if node.Type == html.ElementNode && node.Data == "pre" {
@@ -125,8 +109,51 @@ func extractPreText(n *html.Node) string {
 		return nil
 	}
 
-	if pre := findPreTag(n); pre != nil {
-		extract(pre)
+	pre := findPreTag(n)
+	if pre == nil {
+		return ""
 	}
-	return textBuilder.String()
+
+	var textBuilder strings.Builder
+	var extract func(*html.Node)
+	extract = func(node *html.Node) {
+		if node.Type == html.ElementNode {
+			switch node.Data {
+			case "br":
+				writeLineBreak(&textBuilder)
+				return
+			case "div":
+				writeLineBreak(&textBuilder)
+				for c := node.FirstChild; c != nil; c = c.NextSibling {
+					extract(c)
+				}
+				writeLineBreak(&textBuilder)
+				return
+			}
+		}
+		if node.Type == html.TextNode {
+			textBuilder.WriteString(node.Data)
+			return
+		}
+		for c := node.FirstChild; c != nil; c = c.NextSibling {
+			extract(c)
+		}
+	}
+	extract(pre)
+
+	lines := strings.Split(strings.ReplaceAll(textBuilder.String(), "\r\n", "\n"), "\n")
+	cleanLines := make([]string, 0, len(lines))
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			cleanLines = append(cleanLines, line)
+		}
+	}
+	return strings.Join(cleanLines, "\n")
+}
+
+func writeLineBreak(textBuilder *strings.Builder) {
+	if textBuilder.Len() > 0 && textBuilder.String()[textBuilder.Len()-1] != '\n' {
+		textBuilder.WriteByte('\n')
+	}
 }

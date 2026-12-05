@@ -1,4 +1,4 @@
-# cfx
+# CFX
 
 A command-line helper for Codeforces problems. It creates local workspaces,
 downloads sample tests, runs C++ solutions, and recommends problems for a user.

@@ -56,7 +56,8 @@ func RunTests(workspaceDir, rawID string) {
 	}
 
 	fmt.Println("compiling solution.cpp...")
-	compileCmd := exec.Command("g++", "-O3", "-std=c++17", solutionPath, "-o", binPath)
+	// macOS's bits/stdc++.h shim can skip hosted headers under libc++; preload iostream.
+	compileCmd := exec.Command("g++", "-O3", "-std=c++17", "-include", "iostream", solutionPath, "-o", binPath)
 	var compileStderr bytes.Buffer
 	compileCmd.Stderr = &compileStderr
 	if err := compileCmd.Run(); err != nil {
