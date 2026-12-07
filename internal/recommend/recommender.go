@@ -1,111 +1,299 @@
 package recommend
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
+	"math/rand/v2"
 	"os"
+	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"cfx/internal/codeforces"
+	"cfx/internal/problem"
 )
 
-type UserInfoResponse struct {
-	Status string `json:"status"`
-	Result []struct {
-		Rating int `json:"rating"`
-	} `json:"result"`
+// Options controls problem recommendation filtering, sorting, and output.
+type Options struct {
+	Handle       string
+	Tag          string
+	RatingSpec   string
+	Limit        int
+	Sort         string
+	IncludeLocal bool
+	WorkspaceDir string
+	Client       *codeforces.Client
+	Seed         uint64
+	Stdout       io.Writer
+	Stderr       io.Writer
 }
 
-type SubmissionResponse struct {
-	Status string `json:"status"`
-	Result []struct {
-		Problem struct {
-			ContestID int    `json:"contestId"`
-			Index     string `json:"index"`
-		} `json:"problem"`
-		Verdict string `json:"verdict"`
-	} `json:"result"`
+type candidate struct {
+	problem     codeforces.Problem
+	solvedCount int
+	inWorkspace bool
 }
 
-func RecommendProblems(handle string) {
-	fmt.Printf("fetching user info for %s...\n", handle)
-
-	// 1. Fetch user rating from Codeforces API
-	infoURL := fmt.Sprintf("https://codeforces.com/api/user.info?handles=%s", handle)
-	resp, err := http.Get(infoURL)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error connecting to Codeforces API: %v\n", err)
-		os.Exit(1)
+// ParseRatingRange parses a single rating ("1400") or inclusive range ("1200-1500").
+func ParseRatingRange(spec string) (int, int, error) {
+	trimmed := strings.TrimSpace(spec)
+	if trimmed == "" {
+		return 0, 0, fmt.Errorf("rating filter must not be empty")
 	}
-	defer resp.Body.Close()
+	if lowStr, highStr, ok := strings.Cut(trimmed, "-"); ok {
+		low, err1 := strconv.Atoi(strings.TrimSpace(lowStr))
+		high, err2 := strconv.Atoi(strings.TrimSpace(highStr))
+		if err1 != nil || err2 != nil || low <= 0 || high <= 0 || low > high {
+			return 0, 0, fmt.Errorf("invalid rating range %q; use e.g. '1400' or '1200-1500'", spec)
+		}
+		return low, high, nil
+	}
+	val, err := strconv.Atoi(trimmed)
+	if err != nil || val <= 0 {
+		return 0, 0, fmt.Errorf("invalid rating %q; use e.g. '1400' or '1200-1500'", spec)
+	}
+	return val, val, nil
+}
 
-	bodyBytes, _ := io.ReadAll(resp.Body)
-	var userInfo UserInfoResponse
-	if err := json.Unmarshal(bodyBytes, &userInfo); err != nil || userInfo.Status != "OK" || len(userInfo.Result) == 0 {
-		fmt.Fprintf(os.Stderr, "error: could not fetch user info for handle '%s'\n", handle)
-		os.Exit(1)
+// RecommendProblems filters, ranks, and prints recommended Codeforces problems.
+func RecommendProblems(opts Options) error {
+	if opts.Stdout == nil {
+		opts.Stdout = os.Stdout
+	}
+	if opts.Stderr == nil {
+		opts.Stderr = os.Stderr
+	}
+	if opts.Client == nil {
+		opts.Client = codeforces.NewClient()
+	}
+	if opts.Limit <= 0 {
+		opts.Limit = 10
+	}
+	if opts.Sort == "" {
+		opts.Sort = "popular"
+	}
+	switch opts.Sort {
+	case "popular", "solved", "random", "newest":
+	default:
+		return fmt.Errorf("invalid sort mode %q (choose popular, solved, random, or newest)", opts.Sort)
 	}
 
-	userRating := userInfo.Result[0].Rating
-	if userRating == 0 {
-		userRating = 800 // Default baseline for beginners
-		fmt.Println("notice: user is unrated, defaulting rating baseline to 800.")
-	} else {
-		fmt.Printf("current rating: %d\n", userRating)
+	if opts.Handle == "" && opts.RatingSpec == "" {
+		return fmt.Errorf("missing Codeforces handle; pass <HANDLE>, set CFX_HANDLE, or specify --rating")
 	}
 
-	// 2. Fetch submission history to track solved problems
-	fmt.Println("fetching submission history...")
-	statusURL := fmt.Sprintf("https://codeforces.com/api/user.status?handle=%s", handle)
-	respStatus, err := http.Get(statusURL)
-	solvedMap := make(map[string]bool)
-	if err == nil {
-		defer respStatus.Body.Close()
-		statusBytes, _ := io.ReadAll(respStatus.Body)
-		var userStatus SubmissionResponse
-		if json.Unmarshal(statusBytes, &userStatus) == nil && userStatus.Status == "OK" {
-			for _, sub := range userStatus.Result {
-				if sub.Verdict == "OK" {
-					key := fmt.Sprintf("%d-%s", sub.Problem.ContestID, strings.ToUpper(sub.Problem.Index))
-					solvedMap[key] = true
-				}
-			}
+	var targetMin, targetMax int
+	if opts.RatingSpec != "" {
+		var err error
+		targetMin, targetMax, err = ParseRatingRange(opts.RatingSpec)
+		if err != nil {
+			return err
 		}
 	}
 
-	// 3. Load problems from cache/API
-	problems := codeforces.LoadOrFetchProblems()
+	var cfStates map[string]string
+	if opts.Handle != "" {
+		fmt.Fprintf(opts.Stdout, "fetching user info for %s...\n", opts.Handle)
+		rating, err := opts.Client.FetchUserRating(opts.Handle)
+		if err != nil {
+			return err
+		}
+		if rating == 0 {
+			rating = 800
+			fmt.Fprintln(opts.Stdout, "notice: user is unrated, defaulting rating baseline to 800.")
+		} else {
+			fmt.Fprintf(opts.Stdout, "current rating: %d\n", rating)
+		}
+		if opts.RatingSpec == "" {
+			targetMin = max(800, rating)
+			targetMax = targetMin + 200
+		}
 
-	// Codeforces minimum problem rating is 800
-	targetMin := userRating
-	if targetMin < 800 {
-		targetMin = 800
+		fmt.Fprintln(opts.Stdout, "fetching submission history...")
+		cfStates, err = opts.Client.FetchUserSubmissions(opts.Handle)
+		if err != nil {
+			fmt.Fprintf(opts.Stderr, "warning: could not fetch submission history (%v)\n", err)
+		}
 	}
-	targetMax := targetMin + 200
 
-	fmt.Printf("\nrecommending problems (rating range %d - %d):\n\n", targetMin, targetMax)
+	localSet := loadLocalProblemSet(opts.WorkspaceDir, opts.Stderr)
 
-	count := 0
+	problemSet, err := opts.Client.LoadOrFetchProblemSet(opts.Stdout, opts.Stderr)
+	if err != nil {
+		return err
+	}
+	statsMap := codeforces.StatsMap(problemSet.ProblemStatistics)
+
+	candidates, skippedLocal := filterCandidates(problemSet.Problems, statsMap, cfStates, localSet, targetMin, targetMax, opts.Tag, opts.IncludeLocal)
+
+	seed := opts.Seed
+	if seed == 0 {
+		seed = uint64(time.Now().UnixNano())
+	}
+	selected := selectCandidates(candidates, opts.Limit, opts.Sort, seed)
+
+	fmt.Fprintf(opts.Stdout, "\nrecommending problems (rating %d-%d", targetMin, targetMax)
+	if opts.Tag != "" {
+		fmt.Fprintf(opts.Stdout, ", tag %q", opts.Tag)
+	}
+	fmt.Fprintf(opts.Stdout, ", sort %s):\n\n", opts.Sort)
+
+	for _, c := range selected {
+		p := c.problem
+		localMark := ""
+		if c.inWorkspace {
+			localMark = " [in workspace]"
+		}
+		fmt.Fprintf(opts.Stdout, "[%d%s] %s (rating: %d, solved: %d) [%s]%s\n",
+			p.ContestID, p.Index, p.Name, p.Rating, c.solvedCount, strings.Join(p.Tags, ", "), localMark)
+		fmt.Fprintf(opts.Stdout, "  https://codeforces.com/contest/%d/problem/%s\n", p.ContestID, p.Index)
+	}
+
+	if len(selected) == 0 {
+		fmt.Fprintln(opts.Stdout, "no recommendations found matching criteria.")
+	}
+	if skippedLocal > 0 && !opts.IncludeLocal {
+		fmt.Fprintf(opts.Stdout, "\n(skipped %d problem(s) already in workspace; pass --include-local to show)\n", skippedLocal)
+	}
+	return nil
+}
+
+func loadLocalProblemSet(workspaceDir string, warnOut io.Writer) map[string]bool {
+	set := make(map[string]bool)
+	if workspaceDir == "" {
+		return set
+	}
+	locals, err := problem.DiscoverLocalProblems(workspaceDir)
+	if err != nil {
+		if warnOut != nil {
+			fmt.Fprintf(warnOut, "warning: could not scan workspace %s: %v\n", workspaceDir, err)
+		}
+		return set
+	}
+	for _, lp := range locals {
+		set[problem.KeyStrings(lp.ContestID, lp.Index)] = true
+	}
+	return set
+}
+
+func filterCandidates(
+	problems []codeforces.Problem,
+	statsMap map[string]int,
+	cfStates map[string]string,
+	localSet map[string]bool,
+	targetMin, targetMax int,
+	tagFilter string,
+	includeLocal bool,
+) ([]candidate, int) {
+	var out []candidate
+	skippedLocal := 0
 	for _, p := range problems {
-		// Filter criteria: must have a rating, be within target range, and not already solved
-		if p.Rating >= targetMin && p.Rating <= targetMax {
-			key := fmt.Sprintf("%d-%s", p.ContestID, strings.ToUpper(p.Index))
-			if solvedMap[key] {
-				continue
-			}
+		if p.Rating < targetMin || p.Rating > targetMax {
+			continue
+		}
+		key := problem.Key(p.ContestID, p.Index)
+		if cfStates[key] == "solved" {
+			continue
+		}
+		inWS := localSet[key]
+		if inWS && !includeLocal {
+			skippedLocal++
+			continue
+		}
+		if tagFilter != "" && !hasTag(p.Tags, tagFilter) {
+			continue
+		}
+		out = append(out, candidate{
+			problem:     p,
+			solvedCount: statsMap[key],
+			inWorkspace: inWS,
+		})
+	}
+	return out, skippedLocal
+}
 
-			fmt.Printf("[%d%s] %s (rating: %d) [%s]\n", p.ContestID, p.Index, p.Name, p.Rating, strings.Join(p.Tags, ", "))
-			fmt.Printf("  https://codeforces.com/contest/%d/problem/%s\n", p.ContestID, p.Index)
-			count++
-			if count >= 10 {
+func hasTag(tags []string, filter string) bool {
+	for _, t := range tags {
+		if strings.EqualFold(t, filter) {
+			return true
+		}
+	}
+	return false
+}
+
+func selectCandidates(candidates []candidate, limit int, sortMode string, seed uint64) []candidate {
+	if len(candidates) == 0 || limit <= 0 {
+		return nil
+	}
+	cp := make([]candidate, len(candidates))
+	copy(cp, candidates)
+
+	switch sortMode {
+	case "newest":
+		if len(cp) > limit {
+			return cp[:limit]
+		}
+		return cp
+	case "solved":
+		sortByPopularity(cp)
+		if len(cp) > limit {
+			return cp[:limit]
+		}
+		return cp
+	case "random":
+		rng := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
+		rng.Shuffle(len(cp), func(i, j int) {
+			cp[i], cp[j] = cp[j], cp[i]
+		})
+		if len(cp) > limit {
+			return cp[:limit]
+		}
+		return cp
+	default: // "popular": weighted sampling without replacement from top popular pool
+		sortByPopularity(cp)
+		poolSize := min(len(cp), max(limit*5, 40))
+		pool := cp[:poolSize]
+		rng := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
+		return weightedSample(pool, min(limit, len(pool)), rng)
+	}
+}
+
+func sortByPopularity(candidates []candidate) {
+	sort.SliceStable(candidates, func(i, j int) bool {
+		if candidates[i].solvedCount != candidates[j].solvedCount {
+			return candidates[i].solvedCount > candidates[j].solvedCount
+		}
+		if candidates[i].problem.ContestID != candidates[j].problem.ContestID {
+			return candidates[i].problem.ContestID > candidates[j].problem.ContestID
+		}
+		return candidates[i].problem.Index < candidates[j].problem.Index
+	})
+}
+
+func weightedSample(pool []candidate, k int, rng *rand.Rand) []candidate {
+	remaining := make([]candidate, len(pool))
+	copy(remaining, pool)
+	selected := make([]candidate, 0, k)
+
+	for len(selected) < k && len(remaining) > 0 {
+		var totalWeight int64
+		for _, c := range remaining {
+			totalWeight += int64(max(1, c.solvedCount))
+		}
+		pick := rng.Int64N(totalWeight)
+		var acc int64
+		chosenIdx := len(remaining) - 1
+		for i, c := range remaining {
+			acc += int64(max(1, c.solvedCount))
+			if pick < acc {
+				chosenIdx = i
 				break
 			}
 		}
+		selected = append(selected, remaining[chosenIdx])
+		remaining = append(remaining[:chosenIdx], remaining[chosenIdx+1:]...)
 	}
-
-	if count == 0 {
-		fmt.Println("no recommendations found.")
-	}
+	return selected
 }
+
