@@ -59,7 +59,6 @@ cfx save [ID]
 cfx sync [ID...] [--all]
 cfx status [ID] [--test] [--handle HANDLE]
 cfx recommend [HANDLE] [--tag dp] [--rating 1200-1500] [--limit 10] [--sort popular|solved|random|newest] [--include-local]
-cfx listen [--port 10043] [--once]
 ```
 
 - `cfx <ID>` / `cfx setup [ID]`: creates `<CFX_DIR>/<contest>/<index>/`, scrapes sample
@@ -73,7 +72,6 @@ cfx listen [--port 10043] [--once]
 - `cfx sync [ID...]`: backfills missing sample cases for existing folders in `<CFX_DIR>`.
 - `cfx status [ID]`: displays local sample presence, cached/live test status, git state, and Codeforces verdict (when `CFX_HANDLE` or `--handle` is set).
 - `cfx recommend [HANDLE]`: suggests unsolved problems filtered by rating/tag and local workspace presence, ranked using problem solved counts.
-- `cfx listen`: runs a local Competitive Companion listener on `127.0.0.1:10043` to set up problems directly from the browser.
 
 The Codeforces problem cache (`problems.json`) and test status cache (`test-cache.json`)
 are stored under `cfx/` in the OS user cache directory.

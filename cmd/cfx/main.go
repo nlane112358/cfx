@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"cfx/internal/codeforces"
 	"cfx/internal/recommend"
 	"cfx/internal/workspace"
 )
@@ -25,7 +24,6 @@ const usage = `usage: cfx <ID>
        cfx sync [ID...] [--all]
        cfx status [ID] [--test] [--handle HANDLE]
        cfx save [ID] [--timeout 2s] [--ignore-case] [--eps 1e-6]
-       cfx listen [--port 10043] [--once]
        cfx help [COMMAND]
        cfx version
 `
@@ -47,8 +45,6 @@ const (
 	statusUsage = `usage: cfx status [ID] [--test] [--handle HANDLE]
 `
 	saveUsage = `usage: cfx save [ID] [--timeout 2s] [--ignore-case] [--eps 1e-6]
-`
-	listenUsage = `usage: cfx listen [--port 10043] [--once]
 `
 )
 
@@ -96,8 +92,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runStatusCmd(args[1:], stdout, stderr)
 	case "save":
 		return runSaveCmd(args[1:], stdout, stderr)
-	case "listen":
-		return runListenCmd(args[1:], stdout, stderr)
 	default:
 		if strings.HasPrefix(args[0], "-") {
 			fmt.Fprintf(stderr, "error: unknown flag %q\n%s", args[0], usage)
@@ -486,39 +480,6 @@ func runSaveCmd(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func runListenCmd(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("listen", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	port := fs.Int("port", codeforces.DefaultCompanionPort, "localhost port for Competitive Companion")
-	once := fs.Bool("once", false, "exit after receiving one problem or batch")
-
-	pos, err := parseFlagsAndPositionals(fs, args)
-	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprint(stdout, listenUsage)
-		return 0
-	}
-	if err != nil {
-		fmt.Fprintf(stderr, "error: %v\n%s", err, listenUsage)
-		return 2
-	}
-	if len(pos) > 0 {
-		fmt.Fprintf(stderr, "error: unexpected argument %q\n%s", pos[0], listenUsage)
-		return 2
-	}
-
-	cfg, err := loadConfig()
-	if err != nil {
-		fmt.Fprintf(stderr, "error: %v\n", err)
-		return 2
-	}
-	workspaceDir, err := requireWorkspaceDir(cfg)
-	if err != nil {
-		fmt.Fprintf(stderr, "error: %v\n", err)
-		return 2
-	}
-	return listenCommand(workspaceDir, *port, *once, stdout, stderr)
-}
-
 // parseFlagsAndPositionals allows flags and positional arguments to appear in any order.
 func parseFlagsAndPositionals(fs *flag.FlagSet, args []string) ([]string, error) {
 	var positionals []string
@@ -559,8 +520,6 @@ func printCommandHelp(command string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stdout, statusUsage)
 	case "save":
 		fmt.Fprint(stdout, saveUsage)
-	case "listen":
-		fmt.Fprint(stdout, listenUsage)
 	case "help", "version":
 		fmt.Fprint(stdout, usage)
 	default:

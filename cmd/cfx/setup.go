@@ -1,18 +1,14 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"cfx/internal/codeforces"
@@ -134,7 +130,7 @@ func setupContestCommand(workspaceDir, rawContestID string, openPage bool, stdou
 	}
 
 	if scrapeFailures > 0 {
-		fmt.Fprintf(stderr, "\nnote: %d problem(s) could not be scraped; you can backfill with 'cfx listen' or 'cfx sync'.\n", scrapeFailures)
+		fmt.Fprintf(stderr, "\nnote: %d problem(s) could not be scraped; retry later with 'cfx sync'.\n", scrapeFailures)
 	}
 
 	if openPage {
@@ -143,28 +139,6 @@ func setupContestCommand(workspaceDir, rawContestID string, openPage bool, stdou
 		if err := openBrowser(contestURL); err != nil {
 			fmt.Fprintf(stderr, "warning: could not open browser: %v\n", err)
 		}
-	}
-	return 0
-}
-
-func listenCommand(workspaceDir string, port int, once bool, stdout, stderr io.Writer) int {
-	if port <= 0 || port > 65535 {
-		fmt.Fprintf(stderr, "error: invalid port %d\n", port)
-		return 2
-	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	addr := fmt.Sprintf("127.0.0.1:%d", port)
-	handler := func(cp codeforces.CompanionProblem, contestID, index string) error {
-		fmt.Fprintf(stdout, "received [%s%s] %s (%d sample(s))\n", contestID, index, cp.Name, len(cp.Tests))
-		return workspace.WriteProblemWorkspace(workspaceDir, contestID, index, cp.Name, cp.URL, cp.SampleCases(), stdout)
-	}
-
-	if err := codeforces.Listen(ctx, addr, once, handler, stdout, stderr); err != nil {
-		fmt.Fprintf(stderr, "error: %v\n", err)
-		return 1
 	}
 	return 0
 }

@@ -134,6 +134,12 @@ func TestClientEndpoints(t *testing.T) {
 		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			switch r.URL.Path {
 			case "/api/contest.standings":
+				if r.URL.Query().Get("from") != "" || r.URL.Query().Get("count") != "" {
+					return httpResponse(http.StatusBadRequest, `{"status":"FAILED","comment":"extra parameters forbidden"}`), nil
+				}
+				if r.URL.Query().Get("contestId") == "999999" {
+					return httpResponse(http.StatusBadRequest, `{"status":"FAILED","comment":"contestId: Contest with id 999999 not found"}`), nil
+				}
 				return httpResponse(http.StatusOK, `{"status":"OK","result":{"contest":{"id":2276,"name":"Round X"},"problems":[{"contestId":2276,"index":"A","name":"P1"},{"contestId":2276,"index":"B","name":"P2"}]}}`), nil
 			case "/api/user.info":
 				return httpResponse(http.StatusOK, `{"status":"OK","result":[{"handle":"alice","rating":1450}]}`), nil
@@ -150,6 +156,11 @@ func TestClientEndpoints(t *testing.T) {
 	contest, probs, err := c.FetchContestProblems("2276")
 	if err != nil || contest.Name != "Round X" || len(probs) != 2 {
 		t.Fatalf("FetchContestProblems = (%+v, %+v, %v)", contest, probs, err)
+	}
+
+	_, _, err = c.FetchContestProblems("999999")
+	if err == nil || !strings.Contains(err.Error(), "Contest with id 999999 not found") {
+		t.Fatalf("expected API comment in 400 error, got: %v", err)
 	}
 
 	rating, err := c.FetchUserRating("alice")

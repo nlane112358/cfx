@@ -16,7 +16,7 @@ import (
 const (
 	defaultBaseURL  = "https://codeforces.com"
 	defaultCacheTTL = 24 * time.Hour
-	defaultTimeout  = 20 * time.Second
+	defaultTimeout  = 30 * time.Second
 )
 
 // Client accesses the Codeforces HTTP API and local problem cache.
@@ -154,7 +154,8 @@ func (c *Client) LoadOrFetchProblemSet(statusOut, warnOut io.Writer) (ProblemSet
 
 // FetchContestProblems retrieves the problem list for a specific contest from Codeforces.
 func (c *Client) FetchContestProblems(contestID string) (Contest, []Problem, error) {
-	endpoint := fmt.Sprintf("%s/api/contest.standings?contestId=%s&from=1&count=1",
+	// Codeforces rejects extra query params (such as from/count) on anonymous non-gym contest.standings requests.
+	endpoint := fmt.Sprintf("%s/api/contest.standings?contestId=%s",
 		c.baseURL(), url.QueryEscape(contestID))
 	var resp ContestStandingsResponse
 	if err := c.getJSON(endpoint, &resp); err != nil {
@@ -225,6 +226,13 @@ func (c *Client) getJSON(endpoint string, dst any) error {
 		return fmt.Errorf("failed to read response: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
+		var apiErr struct {
+			Status  string `json:"status"`
+			Comment string `json:"comment"`
+		}
+		if json.Unmarshal(bodyBytes, &apiErr) == nil && apiErr.Comment != "" {
+			return fmt.Errorf("Codeforces API HTTP %d: %s", resp.StatusCode, apiErr.Comment)
+		}
 		return fmt.Errorf("Codeforces API returned HTTP %d", resp.StatusCode)
 	}
 	if err := json.Unmarshal(bodyBytes, dst); err != nil {

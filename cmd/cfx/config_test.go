@@ -105,8 +105,8 @@ func TestCLIDispatch(t *testing.T) {
 
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"help", "listen"}, &out, &errOut); code != 0 || !strings.Contains(out.String(), "cfx listen") {
-		t.Fatalf("help listen failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	if code := run([]string{"help", "contest"}, &out, &errOut); code != 0 || !strings.Contains(out.String(), "cfx contest") {
+		t.Fatalf("help contest failed: code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 
 	out.Reset()
